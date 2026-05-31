@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Arma 3 Server Monitor Log Analyzer</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: Arial, sans-serif; font-size: 14px; background: #f5f5f5; padding: 20px; }
+    .container { max-width: 1200px; margin: 0 auto; background: white; padding: 20px; border-radius: 6px; box-shadow: 0 1px 3px rgba(0,0,0,0.1); }
+    h1 { font-size: 18px; margin-bottom: 15px; color: #333; }
+    .controls { margin-bottom: 15px; display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+    textarea { width: 100%; height: 100px; font-family: monospace; font-size: 12px; padding: 8px; border: 1px solid #ddd; border-radius: 4px; resize: vertical; margin-bottom: 10px; }
+    button { padding: 8px 15px; background: #007bff; color: white; border: none; border-radius: 4px; cursor: pointer; font-size: 13px; }
+    button:hover { background: #0056b3; }
+    #chartContainer { position: relative; height: 400px; margin-bottom: 15px; }
+    .info { font-size: 12px; color: #666; padding: 10px; background: #f0f0f0; border-radius: 4px; }
+  </style>
+</head>
+<body>
+<div class="container">
+  <h1>Arma 3 Server Monitor Log Analyzer</h1>
+
+  <textarea id="logInput" placeholder="Paste server console log here or load a file..."></textarea>
+
+  <div class="controls">
+    <input type="file" id="fileInput" accept=".txt,.log">
+    <button onclick="parseAndDraw()">Generate Chart</button>
+  </div>
+
+  <div id="chartContainer">
+    <canvas id="myChart"></canvas>
+  </div>
+
+  <div class="info" id="info"></div>
+</div>
+
+<script>
+  let myChart = null;
+
+  const METRICS = [
+    { label: 'FPS',              key: 'fps',     color: '#1f77b4' },
+    { label: 'Outgoing (Mbps)',  key: 'out',     color: '#ff7f0e' },
+    { label: 'Incoming (Mbps)',  key: 'in',      color: '#2ca02c' },
+    { label: 'Memory (MB)',      key: 'memory',  color: '#d62728' },
+    { label: 'JIP T',            key: 'jipT',    color: '#9467bd' },
+    { label: 'JIP Q',            key: 'jipQ',    color: '#8c564b' },
+    { label: 'Players',          key: 'players', color: '#e377c2' },
+  ];
+
+  const LINE_DEFAULTS = { borderWidth: 1.5, pointRadius: 0, tension: 0.2, backgroundColor: 'transparent' };
+
+  function parseLog(text) {
+    const re = /(\d\d:\d\d:\d\d)\s+Server load:\s+FPS\s+(\d+),\s*memory used:\s+(\d+)\s*MB,\s*out:\s+(\d+)\s*Kbps,\s*in:\s+(\d+)\s*Kbps.*?Players:\s*(\d+).*?JIP\s*\(\s*T:(\d+)\s+Q:(\d+)\s*\)/g;
+    const rows = [];
+    let m;
+    while ((m = re.exec(text)) !== null) {
+      rows.push({
+        time: m[1],
+        fps: +m[2],
+        memory: +m[3],
+        out: Number((+m[4] / 1000).toFixed(2)),
+        in: Number((+m[5] / 1000).toFixed(2)),
+        players: +m[6],
+        jipT: +m[7],
+        jipQ: +m[8]
+      });
+    }
+    return rows;
+  }
+
+  function buildChart(rows) {
+    const ctx = document.getElementById('myChart').getContext('2d');
+    if (myChart) myChart.destroy();
+
+    myChart = new Chart(ctx, {
+      type: 'line',
+      data: {
+        labels: rows.map(r => r.time),
+        datasets: METRICS.map(({ label, key, color }) => ({
+          ...LINE_DEFAULTS,
+          label,
+          data: rows.map(r => r[key]),
+          borderColor: color
+        }))
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        animation: false,
+        interaction: { mode: 'index', intersect: false },
+        plugins: {
+          legend: { display: true, position: 'right', labels: { boxWidth: 14, font: { size: 12 } } }
+        },
+        scales: {
+          x: {
+            ticks: { font: { size: 11 }, maxRotation: 90, autoSkip: true, maxTicksLimit: 25 },
+            grid: { color: '#e0e0e0' }
+          },
+          y: {
+            min: 0,
+            ticks: { stepSize: 20, font: { size: 11 } },
+            grid: { color: '#e0e0e0' }
+          }
+        }
+      }
+    });
+
+    const info = document.getElementById('info');
+    info.textContent = `${rows.length} entries · ${rows[0].time} to ${rows[rows.length - 1].time}`;
+  }
+
+  function parseAndDraw() {
+    const text = document.getElementById('logInput').value;
+    const rows = parseLog(text);
+    if (!rows.length) { alert('No "Server load:" lines found.'); return; }
+    buildChart(rows);
+  }
+
+  document.getElementById('fileInput').addEventListener('change', function (e) {
+    const f = e.target.files[0];
+    if (!f) return;
+    const reader = new FileReader();
+    reader.onload = ev => {
+      document.getElementById('logInput').value = ev.target.result;
+      parseAndDraw();
+    };
+    reader.readAsText(f);
+  });
+</script>
+</body>
+</html>
