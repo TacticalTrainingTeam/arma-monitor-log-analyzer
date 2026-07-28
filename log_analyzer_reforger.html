@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Arma 3 Server Monitor Log Analyzer</title>
+  <title>Reforger Server Log Analyzer</title>
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -20,12 +20,12 @@
 </head>
 <body>
 <div class="container">
-  <h1>Arma 3 Server Monitor Log Analyzer</h1>
+  <h1>Reforger Server Log Analyzer</h1>
 
   <textarea id="logInput" placeholder="Paste server console log here or load a file..."></textarea>
 
   <div class="controls">
-    <input type="file" id="fileInput" accept=".txt,.log">
+    <input type="file" id="fileInput" accept=".txt,.log,.1,.2,.3,.4,.5,.6,.7,.8,.9">
     <button onclick="parseAndDraw()">Generate Chart</button>
   </div>
 
@@ -40,33 +40,46 @@
   let myChart = null;
 
   const METRICS = [
-    { label: 'FPS',              key: 'fps',     color: '#1f77b4' },
-    { label: 'Outgoing (Mbps)',  key: 'out',     color: '#ff7f0e' },
-    { label: 'Incoming (Mbps)',  key: 'in',      color: '#2ca02c' },
-    { label: 'Memory (MB)',      key: 'memory',  color: '#d62728' },
-    { label: 'JIP T',            key: 'jipT',    color: '#9467bd' },
-    { label: 'JIP Q',            key: 'jipQ',    color: '#8c564b' },
-    { label: 'Players',          key: 'players', color: '#e377c2' },
+    { label: 'FPS',            key: 'fps',     color: '#1f77b4' },
+    { label: 'Frametime avg',  key: 'ftAvg',   color: '#ff7f0e' },
+    { label: 'Frametime max',  key: 'ftMax',   color: '#e377c2' },
+    { label: 'Memory (MB)',    key: 'memory',  color: '#d62728' },
+    { label: 'Players',        key: 'players', color: '#9467bd' },
+    { label: 'AI',             key: 'ai',      color: '#2ca02c' },
+    { label: 'RTT (ms)',       key: 'rtt',     color: '#17becf' },
+    { label: 'PktLoss (%)',    key: 'pkt',     color: '#8c564b' },
   ];
 
   const LINE_DEFAULTS = { borderWidth: 1.5, pointRadius: 0, tension: 0.2, backgroundColor: 'transparent' };
 
   function parseLog(text) {
-    const re = /(\d\d:\d\d:\d\d)\s+Server load:\s+FPS\s+(\d+),\s*memory used:\s+(\d+)\s*MB,\s*out:\s+(\d+)\s*Kbps,\s*in:\s+(\d+)\s*Kbps.*?Players:\s*(\d+).*?JIP\s*\(\s*T:(\d+)\s+Q:(\d+)\s*\)/g;
+    const re = /FPS:\s*([\d.]+),\s*frame time \(avg:\s*([\d.]+) ms,\s*min:\s*([\d.]+) ms,\s*max:\s*([\d.]+) ms,\s*mean:\s*([\d.]+) ms,\s*median:\s*([\d.]+) ms\),\s*Mem:\s*(\d+)\s*kB,\s*Player:\s*(\d+),\s*AI:\s*(\d+),\s*AIChar:\s*(\d+),\s*Veh:\s*(\d+)/;
+    // optional leading timestamp: 2026-07-24 14:38:56.590
+    const tsRe = /^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})/;
+    const rttRe = /Rtt:\s*(\d+)\s*ms/;
+    const pktRe = /PktLoss:\s*(\d+)\/(\d+)/;
     const rows = [];
-    let m;
-    while ((m = re.exec(text)) !== null) {
+    let idx = 0;
+    text.split(/\r?\n/).forEach(line => {
+      const m = line.match(re);
+      if (!m) return;
+      const ts = line.match(tsRe);
+      const rtt = line.match(rttRe);
+      const pkt = line.match(pktRe);
       rows.push({
-        time: m[1],
-        fps: +m[2],
-        memory: +m[3],
-        out: Number((+m[4] / 1000).toFixed(2)),
-        in: Number((+m[5] / 1000).toFixed(2)),
-        players: +m[6],
-        jipT: +m[7],
-        jipQ: +m[8]
+        idx: idx++,
+        time: ts ? ts[1] : null,          // full "YYYY-MM-DD HH:MM:SS" or null
+        label: ts ? ts[1].slice(11) : String(idx),  // HH:MM:SS for the axis, else index
+        fps: +m[1],
+        ftAvg: +m[2],
+        ftMax: Math.min(+m[4], 200),      // cap load-spike so axis stays readable
+        memory: Math.round(+m[7] / 1024),
+        players: +m[8],
+        ai: +m[9],
+        rtt: rtt ? +rtt[1] : null,
+        pkt: pkt ? +pkt[1] : null
       });
-    }
+    });
     return rows;
   }
 
@@ -74,10 +87,12 @@
     const ctx = document.getElementById('myChart').getContext('2d');
     if (myChart) myChart.destroy();
 
+    const hasTime = rows.some(r => r.time);
+
     myChart = new Chart(ctx, {
       type: 'line',
       data: {
-        labels: rows.map(r => r.time),
+        labels: rows.map(r => r.label),
         datasets: METRICS.map(({ label, key, color }) => ({
           ...LINE_DEFAULTS,
           label,
@@ -91,30 +106,58 @@
         animation: false,
         interaction: { mode: 'index', intersect: false },
         plugins: {
-          legend: { display: true, position: 'right', labels: { boxWidth: 14, font: { size: 12 } } }
+          legend: { display: true, position: 'right', labels: { boxWidth: 14, font: { size: 12 } } },
+          tooltip: {
+            callbacks: {
+              title: items => {
+                const r = rows[items[0].dataIndex];
+                return r.time ? r.time : ('sample ' + r.idx);
+              }
+            }
+          }
         },
         scales: {
           x: {
+            title: { display: true, text: hasTime ? 'Time' : 'Sample index', font: { size: 11 } },
             ticks: { font: { size: 11 }, maxRotation: 90, autoSkip: true, maxTicksLimit: 25 },
             grid: { color: '#e0e0e0' }
           },
           y: {
             min: 0,
-            ticks: { stepSize: 20, font: { size: 11 } },
+            ticks: { font: { size: 11 } },
             grid: { color: '#e0e0e0' }
           }
         }
       }
     });
 
+    const r = rows;
+    const fps = r.map(x => x.fps);
+    const mem = r.map(x => x.memory);
+    const maxP = Math.max(...r.map(x => x.players));
+    const maxAi = Math.max(...r.map(x => x.ai));
+    const memDelta = mem[mem.length - 1] - mem[0];
+    const span = (r[0].time && r[r.length-1].time)
+      ? (r[0].time + '  \u2192  ' + r[r.length-1].time)
+      : (r.length + ' samples');
     const info = document.getElementById('info');
-    info.textContent = `${rows.length} entries · ${rows[0].time} to ${rows[rows.length - 1].time}`;
+    info.textContent =
+      span + ' \u00b7 ' + r.length + ' samples \u00b7 ' +
+      'FPS min ' + Math.min(...fps).toFixed(1) + ' / median ' + median(fps).toFixed(1) + ' \u00b7 ' +
+      'Mem ' + mem[0] + '\u2192' + mem[mem.length-1] + ' MB (' + (memDelta>=0?'+':'') + memDelta + ') \u00b7 ' +
+      'peak ' + maxP + ' players / ' + maxAi + ' AI';
+  }
+
+  function median(a) {
+    const s = [...a].sort((x, y) => x - y);
+    const h = Math.floor(s.length / 2);
+    return s.length % 2 ? s[h] : (s[h - 1] + s[h]) / 2;
   }
 
   function parseAndDraw() {
     const text = document.getElementById('logInput').value;
     const rows = parseLog(text);
-    if (!rows.length) { alert('No "Server load:" lines found.'); return; }
+    if (!rows.length) { alert('No "DEFAULT : FPS:" stat lines found. Is -logStats enabled?'); return; }
     buildChart(rows);
   }
 
